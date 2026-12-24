@@ -2,6 +2,22 @@ import { Mail, Send, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { portfolioData } from '../data/portfolioData';
 
+function extractErrorText(value, fallback = 'Could not send inquiry. Please email directly.') {
+  if (!value) return fallback;
+  if (typeof value === 'string') return value;
+  if (value instanceof Error) return value.message || fallback;
+  if (typeof value === 'object') {
+    if (typeof value.message === 'string') return value.message;
+    if (typeof value.error === 'string') return value.error;
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return fallback;
+    }
+  }
+  return String(value);
+}
+
 export default function ContactSection() {
   const { profile } = portfolioData;
   const [form, setForm] = useState({
@@ -23,21 +39,64 @@ export default function ContactSection() {
     setStatus({ state: 'sending', text: 'Encrypting & transmitting payload...' });
 
     try {
-      const res = await fetch('/api/contact.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
-      });
-      const data = await res.json();
+      let sent = false;
 
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Failed to submit inquiry.');
+      // Try PHP backend first (local dev / Docker / PHP hosting)
+      try {
+        const res = await fetch('/api/contact.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(form),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.status !== 404 && contentType.includes('application/json')) {
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            throw new Error(data.error || 'Failed to submit inquiry.');
+          }
+          setStatus({
+            state: 'ok',
+            text: data.message || '[200 OK] Message received. I will respond shortly.',
+          });
+          sent = true;
+        }
+      } catch (phpErr) {
+        if (phpErr.message && !phpErr.message.includes('Failed to fetch')) {
+          throw phpErr;
+        }
       }
 
-      setStatus({
-        state: 'ok',
-        text: data.message || '[200 OK] Message received. I will respond shortly.',
-      });
+      // Fallback for static hosting (e.g., Vercel): send via FormSubmit to your email
+      if (!sent) {
+        const fsRes = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(profile.email)}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            name: form.name,
+            email: form.email,
+            service: form.service,
+            message: form.message,
+            _subject: `Portfolio Inquiry: ${form.service} from ${form.name}`,
+            _honey: form.website,
+          }),
+        });
+        const fsContentType = fsRes.headers.get('content-type') || '';
+        const fsData = fsContentType.includes('application/json')
+          ? await fsRes.json()
+          : { message: await fsRes.text() };
+
+        if (!fsRes.ok || fsData.success === 'false' || fsData.success === false) {
+          throw new Error(extractErrorText(fsData, 'Failed to send inquiry via FormSubmit.'));
+        }
+        setStatus({
+          state: 'ok',
+          text: `[200 OK] Inquiry sent to ${profile.email}. I will respond shortly.`,
+        });
+      }
+
       setForm({
         name: '',
         email: '',
@@ -48,7 +107,7 @@ export default function ContactSection() {
     } catch (err) {
       setStatus({
         state: 'err',
-        text: `[ERR] ${err.message || 'Could not reach PHP backend. Ensure PHP server is running.'}`,
+        text: `[ERR] ${extractErrorText(err)}`,
       });
     }
   };
@@ -95,8 +154,8 @@ export default function ContactSection() {
             </div>
 
             <div className="cert-placeholder" style={{ marginTop: '1.75rem' }}>
-              <strong>PHP 8.3 Backend Active:</strong> Form submissions are validated, sanitized,
-              and logged securely via <code>/api/contact.php</code>.
+              <strong>Direct &amp; Secure Channel:</strong> Submissions are validated with spam
+              protection and delivered straight to <code>{profile.email}</code>.
             </div>
           </div>
 
